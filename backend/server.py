@@ -1408,6 +1408,83 @@ async def get_admin_stats():
         recent_orders=recent_orders
     )
 
+
+@api_router.get("/admin/stats/analytics", dependencies=[Depends(require_current_admin)])
+async def get_admin_stats_analytics(days: int = 30):
+    """Return compact analytics; aggregate in MongoDB instead of loading every order."""
+    if days not in {7, 30, 90}:
+        raise HTTPException(status_code=422, detail="La période doit être de 7, 30 ou 90 jours.")
+
+    total_products, total_orders, total_customers, pending_orders = await asyncio.gather(
+        db.products.count_documents({}),
+        db.orders.count_documents({}),
+        db.users.count_documents({"role": "customer"}),
+        db.orders.count_documents({"status": "pending"}),
+    )
+
+    status_rows = await db.orders.aggregate([
+        {"$group": {"_id": "$status", "count": {"$sum": 1}}}
+    ]).to_list(length=20)
+    orders_by_status = {row["_id"]: row["count"] for row in status_rows if row.get("_id")}
+
+    paid_summary = await db.orders.aggregate([
+        {"$match": {"payment_status": "paid"}},
+        {"$group": {
+            "_id": None,
+            "revenue": {"$sum": {"$convert": {"input": "$total", "to": "double", "onError": 0, "onNull": 0}}},
+            "paid_orders": {"$sum": 1},
+            "average_order": {"$avg": {"$convert": {"input": "$total", "to": "double", "onError": 0, "onNull": 0}}},
+        }},
+    ]).to_list(length=1)
+    paid = paid_summary[0] if paid_summary else {}
+
+    start_date = datetime.utcnow() - timedelta(days=days - 1)
+    sales_rows = await db.orders.aggregate([
+        {"$addFields": {"_stats_date": {"$convert": {"input": "$created_at", "to": "date", "onError": None, "onNull": None}}}},
+        {"$match": {"_stats_date": {"$gte": start_date}, "payment_status": "paid"}},
+        {"$group": {
+            "_id": {"$dateToString": {"format": "%Y-%m-%d", "date": "$_stats_date"}},
+            "revenue": {"$sum": {"$convert": {"input": "$total", "to": "double", "onError": 0, "onNull": 0}}},
+        }},
+        {"$sort": {"_id": 1}},
+    ]).to_list(length=days)
+    sales_by_date = {row["_id"]: round(float(row.get("revenue", 0)), 2) for row in sales_rows}
+    sales_over_time = [
+        {"date": (start_date + timedelta(days=offset)).strftime("%Y-%m-%d"),
+         "revenue": sales_by_date.get((start_date + timedelta(days=offset)).strftime("%Y-%m-%d"), 0)}
+        for offset in range(days)
+    ]
+
+    top_products = await db.orders.aggregate([
+        {"$match": {"payment_status": "paid"}},
+        {"$unwind": "$items"},
+        {"$group": {
+            "_id": {"$ifNull": ["$items.product_id", "$items.product_name"]},
+            "name": {"$first": "$items.product_name"},
+            "quantity": {"$sum": {"$convert": {"input": "$items.quantity", "to": "int", "onError": 0, "onNull": 0}}},
+        }},
+        {"$sort": {"quantity": -1}},
+        {"$limit": 5},
+        {"$project": {"_id": 0, "name": {"$ifNull": ["$name", "Produit"]}, "quantity": 1}},
+    ]).to_list(length=5)
+
+    low_stock_products = await db.products.count_documents({"stock": {"$lte": 3}})
+    return {
+        "period_days": days,
+        "total_products": total_products,
+        "total_orders": total_orders,
+        "total_customers": total_customers,
+        "pending_orders": pending_orders,
+        "total_revenue": round(float(paid.get("revenue", 0)), 2),
+        "paid_orders": int(paid.get("paid_orders", 0)),
+        "average_paid_order": round(float(paid.get("average_order", 0)), 2),
+        "low_stock_products": low_stock_products,
+        "orders_by_status": orders_by_status,
+        "sales_over_time": sales_over_time,
+        "top_products": top_products,
+    }
+
+
 # ============================================
 # ADMIN USERS
 # ============================================
