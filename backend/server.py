@@ -1441,10 +1441,13 @@ async def get_admin_stats_analytics(days: int = 30):
     ]).to_list(length=1)
     paid = paid_summary[0] if paid_summary else {}
 
-    start_date = datetime.utcnow() - timedelta(days=days - 1)
+    now = datetime.utcnow()
+    # Use complete calendar days so the chart, order count and previous-period
+    # comparison all share exactly the same date boundaries.
+    start_date = now.replace(hour=0, minute=0, second=0, microsecond=0) - timedelta(days=days - 1)
     sales_rows = await db.orders.aggregate([
         {"$addFields": {"_stats_date": {"$convert": {"input": "$created_at", "to": "date", "onError": None, "onNull": None}}}},
-        {"$match": {"_stats_date": {"$gte": start_date}, "payment_status": "paid"}},
+        {"$match": {"_stats_date": {"$gte": start_date, "$lt": now}, "payment_status": "paid"}},
         {"$group": {
             "_id": {"$dateToString": {"format": "%Y-%m-%d", "date": "$_stats_date"}},
             "revenue": {"$sum": {"$convert": {"input": "$total", "to": "double", "onError": 0, "onNull": 0}}},
@@ -1458,10 +1461,12 @@ async def get_admin_stats_analytics(days: int = 30):
         for offset in range(days)
     ]
     period_revenue = round(sum(item["revenue"] for item in sales_over_time), 2)
-    period_orders = await db.orders.count_documents({
-        "payment_status": "paid",
-        "created_at": {"$gte": start_date.isoformat()},
-    })
+    period_order_rows = await db.orders.aggregate([
+        {"$addFields": {"_stats_date": {"$convert": {"input": "$created_at", "to": "date", "onError": None, "onNull": None}}}},
+        {"$match": {"_stats_date": {"$gte": start_date, "$lt": now}, "payment_status": "paid"}},
+        {"$count": "count"},
+    ]).to_list(length=1)
+    period_orders = int(period_order_rows[0]["count"]) if period_order_rows else 0
 
     top_products = await db.orders.aggregate([
         {"$match": {"payment_status": "paid"}},
@@ -1477,10 +1482,27 @@ async def get_admin_stats_analytics(days: int = 30):
     ]).to_list(length=5)
 
     low_stock_products = await db.products.count_documents({"stock": {"$lte": 3}})
-    slow_moving_products = await db.products.find(
-        {"sold_count": {"$lte": 1}},
-        {"_id": 0, "id": 1, "name": 1, "stock": 1, "sold_count": 1}
-    ).sort([("sold_count", 1), ("created_at", -1)]).limit(5).to_list(length=5)
+    # Do not trust products.sold_count: legacy orders and the current payment
+    # flow do not maintain it consistently. Recompute sales from paid order
+    # items, including products that have never sold.
+    slow_moving_products = await db.products.aggregate([
+        {"$lookup": {
+            "from": "orders",
+            "let": {"product_id": "$id"},
+            "pipeline": [
+                {"$match": {"payment_status": "paid"}},
+                {"$unwind": "$items"},
+                {"$match": {"$expr": {"$eq": ["$items.product_id", "$product_id"]}}},
+                {"$group": {"_id": None, "quantity": {"$sum": {"$convert": {"input": "$items.quantity", "to": "int", "onError": 0, "onNull": 0}}}}},
+            ],
+            "as": "_paid_sales",
+        }},
+        {"$addFields": {"sold_count": {"$ifNull": [{"$arrayElemAt": ["$_paid_sales.quantity", 0]}, 0]}}},
+        {"$match": {"sold_count": {"$lte": 1}}},
+        {"$sort": {"created_at": 1, "name": 1}},
+        {"$limit": 5},
+        {"$project": {"_id": 0, "id": 1, "name": 1, "stock": 1, "sold_count": 1}},
+    ]).to_list(length=5)
 
     # Category performance: categories are read live from the category collection.
     # New orders keep a category snapshot; legacy orders fall back to the product's current category.
