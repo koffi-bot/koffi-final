@@ -149,6 +149,8 @@ class OrderItemBase(BaseModel):
     product_id: str
     product_name: str
     product_image: str
+    category_id: Optional[str] = None
+    category_name: Optional[str] = None
     quantity: int
     price: float
     size: Optional[str] = None
