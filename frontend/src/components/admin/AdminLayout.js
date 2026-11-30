@@ -1,7 +1,7 @@
 import React from 'react';
 import { Link, Outlet, useLocation, Navigate } from 'react-router-dom';
 import { useAuth } from '../../context/AuthContext';
-import { LayoutDashboard, Package, Tags, ShoppingBag, Users, MessageSquare, LogOut } from 'lucide-react';
+import { LayoutDashboard, Package, Tags, ShoppingBag, Users, MessageSquare, LogOut, BarChart3 } from 'lucide-react';
 import NotificationBell from '../layout/NotificationBell';
 
 const AdminLayout = () => {
@@ -27,6 +27,7 @@ const AdminLayout = () => {
     { path: '/admin/orders', icon: ShoppingBag, label: 'Commandes' },
     { path: '/admin/customers', icon: Users, label: 'Clients' },
     { path: '/admin/messages', icon: MessageSquare, label: 'Messages' },
+    { path: '/admin/analytics', icon: BarChart3, label: 'Analytics' },
   ];
 
   return (
