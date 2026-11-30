@@ -1425,7 +1425,13 @@ async def get_admin_analytics(period: str = "30d"):
     start = now - timedelta(days=days)
     start_iso = start.isoformat()
 
-    paid_match = {"payment_status": "paid", "created_at": {"$gte": start_iso}}
+    paid_match = {
+        "payment_status": "paid",
+        "$or": [
+            {"payment_received_at": {"$gte": start_iso}},
+            {"payment_received_at": {"$exists": False}, "created_at": {"$gte": start_iso}}
+        ]
+    }
 
     revenue_rows = await db.orders.aggregate([
         {"$match": paid_match},
@@ -1437,7 +1443,7 @@ async def get_admin_analytics(period: str = "30d"):
     daily_rows = await db.orders.aggregate([
         {"$match": paid_match},
         {"$group": {
-            "_id": {"$substrBytes": ["$created_at", 0, 10]},
+            "_id": {"$substrBytes": [{"$ifNull": ["$payment_received_at", "$created_at"]}, 0, 10]},
             "revenue": {"$sum": "$total"},
             "orders": {"$sum": 1}
         }},
