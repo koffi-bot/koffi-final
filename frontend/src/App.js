@@ -34,6 +34,7 @@ import AdminCategories from '@/pages/admin/Categories';
 import AdminOrders from '@/pages/admin/Orders';
 import AdminCustomers from '@/pages/admin/Customers';
 import AdminMessages from '@/pages/admin/Messages';
+import AdminAnalytics from '@/pages/admin/Analytics';
 
 import '@/App.css';
 
@@ -53,6 +54,7 @@ function App() {
                 <Route path="orders" element={<AdminOrders />} />
                 <Route path="customers" element={<AdminCustomers />} />
                 <Route path="messages" element={<AdminMessages />} />
+                <Route path="analytics" element={<AdminAnalytics />} />
               </Route>
 
               {/* Public Routes with Header/Footer */}
