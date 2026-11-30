@@ -1408,6 +1408,129 @@ async def get_admin_stats():
         recent_orders=recent_orders
     )
 
+
+# ============================================
+# KOFFI ANALYTICS
+# ============================================
+
+@api_router.get("/admin/analytics", dependencies=[Depends(require_current_admin)])
+async def get_admin_analytics(period: str = "30d"):
+    """Return aggregated commercial analytics for paid orders only."""
+    allowed_periods = {"7d": 7, "30d": 30, "90d": 90, "365d": 365}
+    if period not in allowed_periods:
+        raise HTTPException(status_code=422, detail="Période invalide")
+
+    days = allowed_periods[period]
+    now = datetime.utcnow()
+    start = now - timedelta(days=days)
+    start_iso = start.isoformat()
+
+    paid_match = {"payment_status": "paid", "created_at": {"$gte": start_iso}}
+
+    revenue_rows = await db.orders.aggregate([
+        {"$match": paid_match},
+        {"$group": {"_id": None, "revenue": {"$sum": "$total"}, "orders": {"$sum": 1}}}
+    ]).to_list(1)
+    revenue = float(revenue_rows[0]["revenue"]) if revenue_rows else 0.0
+    paid_orders = int(revenue_rows[0]["orders"]) if revenue_rows else 0
+
+    daily_rows = await db.orders.aggregate([
+        {"$match": paid_match},
+        {"$group": {
+            "_id": {"$substrBytes": ["$created_at", 0, 10]},
+            "revenue": {"$sum": "$total"},
+            "orders": {"$sum": 1}
+        }},
+        {"$sort": {"_id": 1}}
+    ]).to_list(days + 1)
+    daily_map = {row["_id"]: {"revenue": round(float(row["revenue"]), 2), "orders": int(row["orders"])} for row in daily_rows}
+    daily_sales = []
+    for offset in range(days):
+        day_key = (start + timedelta(days=offset + 1)).date().isoformat()
+        values = daily_map.get(day_key, {"revenue": 0.0, "orders": 0})
+        daily_sales.append({"date": day_key, **values})
+
+    category_rows = await db.orders.aggregate([
+        {"$match": paid_match},
+        {"$unwind": "$items"},
+        {"$lookup": {
+            "from": "products", "localField": "items.product_id",
+            "foreignField": "id", "as": "product"
+        }},
+        {"$unwind": {"path": "$product", "preserveNullAndEmptyArrays": True}},
+        {"$lookup": {
+            "from": "categories", "localField": "product.category_id",
+            "foreignField": "id", "as": "category"
+        }},
+        {"$unwind": {"path": "$category", "preserveNullAndEmptyArrays": True}},
+        {"$group": {
+            "_id": {"$ifNull": ["$category.name", "Catégorie inconnue"]},
+            "units": {"$sum": "$items.quantity"},
+            "revenue": {"$sum": {"$multiply": ["$items.price", "$items.quantity"]}}
+        }},
+        {"$sort": {"units": -1}},
+        {"$limit": 8}
+    ]).to_list(8)
+
+    customer_rows = await db.orders.aggregate([
+        {"$match": paid_match},
+        {"$group": {
+            "_id": "$user_id",
+            "name": {"$first": "$user_name"},
+            "email": {"$first": "$user_email"},
+            "orders": {"$sum": 1},
+            "spent": {"$sum": "$total"}
+        }},
+        {"$sort": {"orders": -1, "spent": -1}},
+        {"$limit": 10}
+    ]).to_list(10)
+
+    status_rows = await db.orders.aggregate([
+        {"$match": {"created_at": {"$gte": start_iso}}},
+        {"$group": {"_id": "$status", "count": {"$sum": 1}}}
+    ]).to_list(20)
+
+    new_customers = await db.users.count_documents({
+        "role": "customer", "created_at": {"$gte": start_iso}
+    })
+    total_customers = await db.users.count_documents({"role": "customer"})
+    total_orders_period = await db.orders.count_documents({"created_at": {"$gte": start_iso}})
+
+    average_daily_revenue = revenue / days if days else 0
+    forecast_next_7_days = round(average_daily_revenue * 7, 2)
+
+    return {
+        "period": period,
+        "currency": "USD",
+        "summary": {
+            "revenue": round(revenue, 2),
+            "paid_orders": paid_orders,
+            "average_order_value": round(revenue / paid_orders, 2) if paid_orders else 0,
+            "total_orders": total_orders_period,
+            "total_customers": total_customers,
+            "new_customers": new_customers
+        },
+        "daily_sales": daily_sales,
+        "top_categories": [
+            {"name": row["_id"], "units": int(row["units"]), "revenue": round(float(row["revenue"]), 2)}
+            for row in category_rows
+        ],
+        "top_customers": [
+            {"name": row.get("name") or "Client", "email": row.get("email") or "",
+             "orders": int(row["orders"]), "spent": round(float(row["spent"]), 2)}
+            for row in customer_rows
+        ],
+        "order_statuses": [
+            {"status": row["_id"] or "unknown", "count": int(row["count"])}
+            for row in status_rows
+        ],
+        "forecast": {
+            "next_7_days_revenue": forecast_next_7_days,
+            "method": "Moyenne du chiffre d'affaires payé sur la période sélectionnée, projetée sur 7 jours.",
+            "is_estimate": True
+        }
+    }
+
 # ============================================
 # ADMIN USERS
 # ============================================
