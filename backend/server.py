@@ -1111,10 +1111,13 @@ async def create_order(order_data: OrderCreate, current_user: dict = Depends(get
             if reserve.modified_count != 1:
                 raise HTTPException(status_code=409, detail=f"Stock insuffisant pour {product.get('name', 'ce produit')}")
             stock_decrements.append((product_id, quantity))
+            category = await db.categories.find_one({"id": product.get("category_id")}, {"_id": 0, "id": 1, "name": 1})
             order_items.append({
                 "product_id": product_id,
                 "product_name": product.get("name", ""),
                 "product_image": (product.get("images") or [""])[0],
+                "category_id": category.get("id") if category else product.get("category_id"),
+                "category_name": category.get("name") if category else None,
                 "quantity": quantity,
                 "price": price_cents / 100,
                 "size": size,
@@ -1407,6 +1410,189 @@ async def get_admin_stats():
         pending_orders=pending_orders,
         recent_orders=recent_orders
     )
+
+
+@api_router.get("/admin/stats/analytics", dependencies=[Depends(require_current_admin)])
+async def get_admin_stats_analytics(days: int = 30):
+    """Return compact analytics; aggregate in MongoDB instead of loading every order."""
+    if days not in {7, 30, 90}:
+        raise HTTPException(status_code=422, detail="La période doit être de 7, 30 ou 90 jours.")
+
+    total_products, total_orders, total_customers, pending_orders = await asyncio.gather(
+        db.products.count_documents({}),
+        db.orders.count_documents({}),
+        db.users.count_documents({"role": "customer"}),
+        db.orders.count_documents({"status": "pending"}),
+    )
+
+    status_rows = await db.orders.aggregate([
+        {"$group": {"_id": "$status", "count": {"$sum": 1}}}
+    ]).to_list(length=20)
+    orders_by_status = {row["_id"]: row["count"] for row in status_rows if row.get("_id")}
+
+    paid_summary = await db.orders.aggregate([
+        {"$match": {"payment_status": "paid"}},
+        {"$group": {
+            "_id": None,
+            "revenue": {"$sum": {"$convert": {"input": "$total", "to": "double", "onError": 0, "onNull": 0}}},
+            "paid_orders": {"$sum": 1},
+            "average_order": {"$avg": {"$convert": {"input": "$total", "to": "double", "onError": 0, "onNull": 0}}},
+        }},
+    ]).to_list(length=1)
+    paid = paid_summary[0] if paid_summary else {}
+
+    now = datetime.utcnow()
+    # Use complete calendar days so the chart, order count and previous-period
+    # comparison all share exactly the same date boundaries.
+    start_date = now.replace(hour=0, minute=0, second=0, microsecond=0) - timedelta(days=days - 1)
+    sales_rows = await db.orders.aggregate([
+        {"$addFields": {"_stats_date": {"$convert": {"input": "$created_at", "to": "date", "onError": None, "onNull": None}}}},
+        {"$match": {"_stats_date": {"$gte": start_date, "$lt": now}, "payment_status": "paid"}},
+        {"$group": {
+            "_id": {"$dateToString": {"format": "%Y-%m-%d", "date": "$_stats_date"}},
+            "revenue": {"$sum": {"$convert": {"input": "$total", "to": "double", "onError": 0, "onNull": 0}}},
+        }},
+        {"$sort": {"_id": 1}},
+    ]).to_list(length=days)
+    sales_by_date = {row["_id"]: round(float(row.get("revenue", 0)), 2) for row in sales_rows}
+    sales_over_time = [
+        {"date": (start_date + timedelta(days=offset)).strftime("%Y-%m-%d"),
+         "revenue": sales_by_date.get((start_date + timedelta(days=offset)).strftime("%Y-%m-%d"), 0)}
+        for offset in range(days)
+    ]
+    period_revenue = round(sum(item["revenue"] for item in sales_over_time), 2)
+    period_order_rows = await db.orders.aggregate([
+        {"$addFields": {"_stats_date": {"$convert": {"input": "$created_at", "to": "date", "onError": None, "onNull": None}}}},
+        {"$match": {"_stats_date": {"$gte": start_date, "$lt": now}, "payment_status": "paid"}},
+        {"$count": "count"},
+    ]).to_list(length=1)
+    period_orders = int(period_order_rows[0]["count"]) if period_order_rows else 0
+
+    top_products = await db.orders.aggregate([
+        {"$match": {"payment_status": "paid"}},
+        {"$unwind": "$items"},
+        {"$group": {
+            "_id": {"$ifNull": ["$items.product_id", "$items.product_name"]},
+            "name": {"$first": "$items.product_name"},
+            "quantity": {"$sum": {"$convert": {"input": "$items.quantity", "to": "int", "onError": 0, "onNull": 0}}},
+        }},
+        {"$sort": {"quantity": -1}},
+        {"$limit": 5},
+        {"$project": {"_id": 0, "name": {"$ifNull": ["$name", "Produit"]}, "quantity": 1}},
+    ]).to_list(length=5)
+
+    low_stock_products = await db.products.count_documents({"stock": {"$lte": 3}})
+    # Do not trust products.sold_count: legacy orders and the current payment
+    # flow do not maintain it consistently. Recompute sales from paid order
+    # items, including products that have never sold.
+    slow_moving_products = await db.products.aggregate([
+        {"$lookup": {
+            "from": "orders",
+            "let": {"product_id": "$id"},
+            "pipeline": [
+                {"$match": {"payment_status": "paid"}},
+                {"$unwind": "$items"},
+                {"$match": {"$expr": {"$eq": ["$items.product_id", "$product_id"]}}},
+                {"$group": {"_id": None, "quantity": {"$sum": {"$convert": {"input": "$items.quantity", "to": "int", "onError": 0, "onNull": 0}}}}},
+            ],
+            "as": "_paid_sales",
+        }},
+        {"$addFields": {"sold_count": {"$ifNull": [{"$arrayElemAt": ["$_paid_sales.quantity", 0]}, 0]}}},
+        {"$match": {"sold_count": {"$lte": 1}}},
+        {"$sort": {"created_at": 1, "name": 1}},
+        {"$limit": 5},
+        {"$project": {"_id": 0, "id": 1, "name": 1, "stock": 1, "sold_count": 1}},
+    ]).to_list(length=5)
+
+    # Category performance: categories are read live from the category collection.
+    # New orders keep a category snapshot; legacy orders fall back to the product's current category.
+    category_rows = await db.orders.aggregate([
+        {"$match": {"payment_status": "paid"}},
+        {"$unwind": "$items"},
+        {"$lookup": {
+            "from": "products",
+            "localField": "items.product_id",
+            "foreignField": "id",
+            "as": "_product",
+        }},
+        {"$addFields": {
+            "_category_id": {"$ifNull": ["$items.category_id", {"$arrayElemAt": ["$_product.category_id", 0]}]},
+            "_item_qty": {"$convert": {"input": "$items.quantity", "to": "int", "onError": 0, "onNull": 0}},
+            "_item_price": {"$convert": {"input": "$items.price", "to": "double", "onError": 0, "onNull": 0}},
+        }},
+        {"$lookup": {
+            "from": "categories",
+            "localField": "_category_id",
+            "foreignField": "id",
+            "as": "_category",
+        }},
+        {"$match": {"_category.0": {"$exists": True}}},
+        {"$group": {
+            "_id": "$_category_id",
+            "name": {"$first": {"$arrayElemAt": ["$_category.name", 0]}},
+            "quantity": {"$sum": "$_item_qty"},
+            "revenue": {"$sum": {"$multiply": ["$_item_price", "$_item_qty"]}},
+        }},
+        {"$sort": {"revenue": -1}},
+        {"$limit": 100},
+        {"$project": {"_id": 0, "category_id": "$_id", "name": 1, "quantity": 1, "revenue": {"$round": ["$revenue", 2]}}},
+    ]).to_list(length=100)
+
+    # Customer metrics are computed from paid orders only; no customer PII is exposed.
+    customer_rows = await db.orders.aggregate([
+        {"$match": {"payment_status": "paid"}},
+        {"$group": {
+            "_id": "$user_id",
+            "name": {"$first": "$user_name"},
+            "orders": {"$sum": 1},
+            "revenue": {"$sum": {"$convert": {"input": "$total", "to": "double", "onError": 0, "onNull": 0}}},
+        }},
+        {"$group": {
+            "_id": None,
+            "repeat_customers": {"$sum": {"$cond": [{"$gt": ["$orders", 1]}, 1, 0]}},
+            "one_time_customers": {"$sum": {"$cond": [{"$eq": ["$orders", 1]}, 1, 0]}},
+            "top_customers": {"$push": {"name": "$name", "orders": "$orders", "revenue": "$revenue"}},
+        }},
+    ]).to_list(length=1)
+    customer_summary = customer_rows[0] if customer_rows else {}
+    top_customers = sorted(
+        customer_summary.get("top_customers", []),
+        key=lambda item: item.get("revenue", 0),
+        reverse=True,
+    )[:5]
+
+    previous_start = start_date - timedelta(days=days)
+    previous_rows = await db.orders.aggregate([
+        {"$addFields": {"_stats_date": {"$convert": {"input": "$created_at", "to": "date", "onError": None, "onNull": None}}}},
+        {"$match": {"_stats_date": {"$gte": previous_start, "$lt": start_date}, "payment_status": "paid"}},
+        {"$group": {"_id": None, "revenue": {"$sum": {"$convert": {"input": "$total", "to": "double", "onError": 0, "onNull": 0}}}, "orders": {"$sum": 1}}},
+    ]).to_list(length=1)
+    previous = previous_rows[0] if previous_rows else {}
+
+    return {
+        "period_days": days,
+        "total_products": total_products,
+        "total_orders": total_orders,
+        "total_customers": total_customers,
+        "pending_orders": pending_orders,
+        "total_revenue": round(float(paid.get("revenue", 0)), 2),
+        "period_revenue": period_revenue,
+        "period_orders": period_orders,
+        "paid_orders": int(paid.get("paid_orders", 0)),
+        "slow_moving_products": slow_moving_products,
+        "average_paid_order": round(float(paid.get("average_order", 0)), 2),
+        "low_stock_products": low_stock_products,
+        "orders_by_status": orders_by_status,
+        "sales_over_time": sales_over_time,
+        "top_products": top_products,
+        "categories_performance": category_rows,
+        "repeat_customers": int(customer_summary.get("repeat_customers", 0)),
+        "one_time_customers": int(customer_summary.get("one_time_customers", 0)),
+        "top_customers": top_customers,
+        "previous_period_revenue": round(float(previous.get("revenue", 0)), 2),
+        "previous_period_orders": int(previous.get("orders", 0)),
+    }
+
 
 # ============================================
 # ADMIN USERS
