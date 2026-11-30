@@ -89,6 +89,7 @@ export const adminOrderAPI = {
 // Admin Stats API
 export const adminStatsAPI = {
   getStats: () => api.get('/admin/stats'),
+  getAnalytics: (period = '30d') => api.get('/admin/analytics', { params: { period } }),
   getAllUsers: () => api.get('/admin/users'),
   getMessages: () => api.get('/admin/messages'),
 };
