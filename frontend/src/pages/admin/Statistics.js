@@ -64,7 +64,7 @@ const AdminStatistics = () => {
       ['Produit à surveiller', 'Stock restant', 'Unités vendues'],
       ...(data.slow_moving_products || []).map((item) => [item.name, item.stock, item.sold_count]),
     ];
-    const csv = rows.map((row) => row.map((cell) => `"${String(cell ?? '').replace(/"/g, '""')}"`).join(';')).join('\\n');
+    const csv = rows.map((row) => row.map((cell) => `"${String(cell ?? '').replace(/"/g, '""')}"`).join('\\r\\n');')).join('\\n');
     const blob = new Blob(['\\ufeff', csv], { type: 'text/csv;charset=utf-8;' });
     const url = URL.createObjectURL(blob);
     const link = document.createElement('a');
