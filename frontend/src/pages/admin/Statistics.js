@@ -74,7 +74,20 @@ const AdminStatistics = () => {
     URL.revokeObjectURL(url);
   };
 
-  return <section className="min-w-0 space-y-6 p-4 sm:p-6 lg:p-8">
+  return <><style>{`
+    @media print {
+      @page { size: A4 portrait; margin: 12mm; }
+      body { background: #fff !important; color: #111 !important; }
+      body * { visibility: hidden !important; }
+      section[data-statistics-report], section[data-statistics-report] * { visibility: visible !important; }
+      section[data-statistics-report] { position: absolute; inset: 0; width: 100%; padding: 0 !important; color: #111 !important; background: #fff !important; }
+      section[data-statistics-report] article, section[data-statistics-report] div { break-inside: avoid; }
+      section[data-statistics-report] article { border: 1px solid #ddd !important; background: #fff !important; color: #111 !important; box-shadow: none !important; }
+      section[data-statistics-report] h1, section[data-statistics-report] h2, section[data-statistics-report] p, section[data-statistics-report] strong, section[data-statistics-report] span { color: #111 !important; }
+      section[data-statistics-report] header button, section[data-statistics-report] header > div > div { display: none !important; }
+      section[data-statistics-report] .recharts-responsive-container { max-width: 100% !important; }
+    }
+  `}</style><section data-statistics-report className="min-w-0 space-y-6 p-4 sm:p-6 lg:p-8">
     <header className="flex flex-col gap-4 sm:flex-row sm:items-end sm:justify-between">
       <div><div className="mb-2 flex items-center gap-2 text-primary"><BarChart3 size={18}/><span className="text-xs font-semibold uppercase tracking-[0.2em]">Pilotage boutique</span></div><h1 className="text-2xl font-bold text-white sm:text-3xl">Statistiques</h1><p className="mt-1 text-sm text-gray-400">Les performances réelles de KOFFI SHOP, calculées depuis les commandes et les produits.</p></div>
       <div className="flex flex-wrap items-center gap-2"><div className="flex rounded-xl border border-white/10 bg-dark-light p-1">{PERIODS.map((period) => <button key={period.value} onClick={() => setDays(period.value)} className={`rounded-lg px-3 py-2 text-xs font-semibold transition sm:text-sm ${days === period.value ? 'bg-primary text-dark' : 'text-gray-400 hover:text-white'}`}>{period.label}</button>)}</div><button onClick={exportCSV} disabled={!data || loading} className="inline-flex items-center gap-2 rounded-xl border border-white/10 bg-dark-light px-3 py-2.5 text-xs font-semibold text-gray-300 transition hover:text-primary disabled:opacity-40"><Download size={16}/> Exporter CSV</button><button onClick={() => window.print()} disabled={!data || loading} className="rounded-xl border border-white/10 bg-dark-light px-3 py-2.5 text-xs font-semibold text-gray-300 transition hover:text-primary disabled:opacity-40">Imprimer / PDF</button><button onClick={load} disabled={loading} aria-label="Actualiser les statistiques" className="rounded-xl border border-white/10 bg-dark-light p-3 text-gray-300 transition hover:text-primary disabled:opacity-50"><RefreshCw size={17} className={loading ? 'animate-spin' : ''}/></button></div>
@@ -98,7 +111,7 @@ const AdminStatistics = () => {
             <div className="rounded-xl bg-dark p-4"><p className="text-xs text-gray-500">Évolution du chiffre encaissé</p><p className={`mt-2 text-xl font-bold ${revenueChange === null ? 'text-gray-300' : revenueChange >= 0 ? 'text-primary' : 'text-red-400'}`}>{revenueChange === null ? '—' : `${revenueChange >= 0 ? '+' : ''}${revenueChange.toFixed(1)}%`}</p><p className="mt-1 text-xs text-gray-500">Comparaison automatique</p></div>
           </div>
         </article>
-        <article className="rounded-2xl border border-white/5 bg-dark-light p-4 sm:p-5"><h2 className="font-semibold text-white">Clients fidèles</h2><p className="mt-1 text-xs text-gray-500">Basé sur les commandes payées</p><div className="mt-4 grid grid-cols-2 gap-3"><div className="rounded-xl bg-dark p-3"><p className="text-xs text-gray-500">Récurrents</p><p className="mt-1 text-2xl font-bold text-primary">{number(data.repeat_customers)}</p></div><div className="rounded-xl bg-dark p-3"><p className="text-xs text-gray-500">Un seul achat</p><p className="mt-1 text-2xl font-bold text-white">{number(data.one_time_customers)}</p></div></div></article>
+        <article className="rounded-2xl border border-white/5 bg-dark-light p-4 sm:p-5"><h2 className="font-semibold text-white">Clients fidèles</h2><p className="mt-1 text-xs text-gray-500">Historique global · commandes payées</p><div className="mt-4 grid grid-cols-2 gap-3"><div className="rounded-xl bg-dark p-3"><p className="text-xs text-gray-500">Récurrents</p><p className="mt-1 text-2xl font-bold text-primary">{number(data.repeat_customers)}</p></div><div className="rounded-xl bg-dark p-3"><p className="text-xs text-gray-500">Un seul achat</p><p className="mt-1 text-2xl font-bold text-white">{number(data.one_time_customers)}</p></div></div></article>
       </div>
 
       <div className="grid min-w-0 grid-cols-1 gap-6 xl:grid-cols-2">
@@ -107,7 +120,7 @@ const AdminStatistics = () => {
           {(data.categories_performance || []).length ? <div className="space-y-3">{data.categories_performance.map((item) => <div key={item.category_id} className="rounded-xl bg-dark p-3"><div className="flex items-center justify-between gap-3"><p className="min-w-0 truncate font-semibold text-white">{item.name}</p><strong className="shrink-0 text-primary">{money(item.revenue)}</strong></div><p className="mt-1 text-xs text-gray-500">{number(item.quantity)} unité(s) vendue(s)</p></div>)}</div> : <p className="py-8 text-center text-sm text-gray-500">Aucune vente payée rattachée aux catégories existantes.</p>}
         </article>
         <article className="rounded-2xl border border-white/5 bg-dark-light p-4 sm:p-6">
-          <div className="mb-4"><h2 className="font-semibold text-white">Meilleurs clients</h2><p className="mt-1 text-xs text-gray-500">Classement selon le montant encaissé</p></div>
+          <div className="mb-4"><h2 className="font-semibold text-white">Meilleurs clients</h2><p className="mt-1 text-xs text-gray-500">Historique global · classement selon le montant encaissé</p></div>
           {(data.top_customers || []).length ? <div className="space-y-3">{data.top_customers.map((item, index) => <div key={`${item.name}-${index}`} className="flex items-center justify-between gap-3 rounded-xl bg-dark p-3"><div className="min-w-0"><p className="truncate font-semibold text-white">{item.name || 'Client'}</p><p className="mt-1 text-xs text-gray-500">{number(item.orders)} commande(s) payée(s)</p></div><strong className="shrink-0 text-primary">{money(item.revenue)}</strong></div>)}</div> : <p className="py-8 text-center text-sm text-gray-500">Aucun achat payé enregistré.</p>}
         </article>
       </div>
@@ -131,7 +144,7 @@ const AdminStatistics = () => {
       </div>
     </>}
     <p className="text-center text-xs text-gray-600">Données mises à jour à chaque actualisation · KOFFI SHOP</p>
-  </section>;
+  </section></>;
 };
 
 export default AdminStatistics;
