@@ -1457,6 +1457,11 @@ async def get_admin_stats_analytics(days: int = 30):
          "revenue": sales_by_date.get((start_date + timedelta(days=offset)).strftime("%Y-%m-%d"), 0)}
         for offset in range(days)
     ]
+    period_revenue = round(sum(item["revenue"] for item in sales_over_time), 2)
+    period_orders = await db.orders.count_documents({
+        "payment_status": "paid",
+        "created_at": {"$gte": start_date.isoformat()},
+    })
 
     top_products = await db.orders.aggregate([
         {"$match": {"payment_status": "paid"}},
@@ -1472,6 +1477,10 @@ async def get_admin_stats_analytics(days: int = 30):
     ]).to_list(length=5)
 
     low_stock_products = await db.products.count_documents({"stock": {"$lte": 3}})
+    slow_moving_products = await db.products.find(
+        {"sold_count": {"$lte": 1}},
+        {"_id": 0, "id": 1, "name": 1, "stock": 1, "sold_count": 1}
+    ).sort([("sold_count", 1), ("created_at", -1)]).limit(5).to_list(length=5)
 
     # Category performance: categories are read live from the category collection.
     # New orders keep a category snapshot; legacy orders fall back to the product's current category.
@@ -1545,7 +1554,10 @@ async def get_admin_stats_analytics(days: int = 30):
         "total_customers": total_customers,
         "pending_orders": pending_orders,
         "total_revenue": round(float(paid.get("revenue", 0)), 2),
+        "period_revenue": period_revenue,
+        "period_orders": period_orders,
         "paid_orders": int(paid.get("paid_orders", 0)),
+        "slow_moving_products": slow_moving_products,
         "average_paid_order": round(float(paid.get("average_order", 0)), 2),
         "low_stock_products": low_stock_products,
         "orders_by_status": orders_by_status,
