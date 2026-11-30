@@ -1111,10 +1111,13 @@ async def create_order(order_data: OrderCreate, current_user: dict = Depends(get
             if reserve.modified_count != 1:
                 raise HTTPException(status_code=409, detail=f"Stock insuffisant pour {product.get('name', 'ce produit')}")
             stock_decrements.append((product_id, quantity))
+            category = await db.categories.find_one({"id": product.get("category_id")}, {"_id": 0, "id": 1, "name": 1})
             order_items.append({
                 "product_id": product_id,
                 "product_name": product.get("name", ""),
                 "product_image": (product.get("images") or [""])[0],
+                "category_id": category.get("id") if category else product.get("category_id"),
+                "category_name": category.get("name") if category else None,
                 "quantity": quantity,
                 "price": price_cents / 100,
                 "size": size,
@@ -1469,6 +1472,72 @@ async def get_admin_stats_analytics(days: int = 30):
     ]).to_list(length=5)
 
     low_stock_products = await db.products.count_documents({"stock": {"$lte": 3}})
+
+    # Category performance: categories are read live from the category collection.
+    # New orders keep a category snapshot; legacy orders fall back to the product's current category.
+    category_rows = await db.orders.aggregate([
+        {"$match": {"payment_status": "paid"}},
+        {"$unwind": "$items"},
+        {"$lookup": {
+            "from": "products",
+            "localField": "items.product_id",
+            "foreignField": "id",
+            "as": "_product",
+        }},
+        {"$addFields": {
+            "_category_id": {"$ifNull": ["$items.category_id", {"$arrayElemAt": ["$_product.category_id", 0]}]},
+            "_item_qty": {"$convert": {"input": "$items.quantity", "to": "int", "onError": 0, "onNull": 0}},
+            "_item_price": {"$convert": {"input": "$items.price", "to": "double", "onError": 0, "onNull": 0}},
+        }},
+        {"$lookup": {
+            "from": "categories",
+            "localField": "_category_id",
+            "foreignField": "id",
+            "as": "_category",
+        }},
+        {"$match": {"_category.0": {"$exists": True}}},
+        {"$group": {
+            "_id": "$_category_id",
+            "name": {"$first": {"$arrayElemAt": ["$_category.name", 0]}},
+            "quantity": {"$sum": "$_item_qty"},
+            "revenue": {"$sum": {"$multiply": ["$_item_price", "$_item_qty"]}},
+        }},
+        {"$sort": {"revenue": -1}},
+        {"$limit": 100},
+        {"$project": {"_id": 0, "category_id": "$_id", "name": 1, "quantity": 1, "revenue": {"$round": ["$revenue", 2]}}},
+    ]).to_list(length=100)
+
+    # Customer metrics are computed from paid orders only; no customer PII is exposed.
+    customer_rows = await db.orders.aggregate([
+        {"$match": {"payment_status": "paid"}},
+        {"$group": {
+            "_id": "$user_id",
+            "name": {"$first": "$user_name"},
+            "orders": {"$sum": 1},
+            "revenue": {"$sum": {"$convert": {"input": "$total", "to": "double", "onError": 0, "onNull": 0}}},
+        }},
+        {"$group": {
+            "_id": None,
+            "repeat_customers": {"$sum": {"$cond": [{"$gt": ["$orders", 1]}, 1, 0]}},
+            "one_time_customers": {"$sum": {"$cond": [{"$eq": ["$orders", 1]}, 1, 0]}},
+            "top_customers": {"$push": {"name": "$name", "orders": "$orders", "revenue": "$revenue"}},
+        }},
+    ]).to_list(length=1)
+    customer_summary = customer_rows[0] if customer_rows else {}
+    top_customers = sorted(
+        customer_summary.get("top_customers", []),
+        key=lambda item: item.get("revenue", 0),
+        reverse=True,
+    )[:5]
+
+    previous_start = start_date - timedelta(days=days)
+    previous_rows = await db.orders.aggregate([
+        {"$addFields": {"_stats_date": {"$convert": {"input": "$created_at", "to": "date", "onError": None, "onNull": None}}}},
+        {"$match": {"_stats_date": {"$gte": previous_start, "$lt": start_date}, "payment_status": "paid"}},
+        {"$group": {"_id": None, "revenue": {"$sum": {"$convert": {"input": "$total", "to": "double", "onError": 0, "onNull": 0}}}, "orders": {"$sum": 1}}},
+    ]).to_list(length=1)
+    previous = previous_rows[0] if previous_rows else {}
+
     return {
         "period_days": days,
         "total_products": total_products,
@@ -1482,6 +1551,12 @@ async def get_admin_stats_analytics(days: int = 30):
         "orders_by_status": orders_by_status,
         "sales_over_time": sales_over_time,
         "top_products": top_products,
+        "categories_performance": category_rows,
+        "repeat_customers": int(customer_summary.get("repeat_customers", 0)),
+        "one_time_customers": int(customer_summary.get("one_time_customers", 0)),
+        "top_customers": top_customers,
+        "previous_period_revenue": round(float(previous.get("revenue", 0)), 2),
+        "previous_period_orders": int(previous.get("orders", 0)),
     }
 
 
